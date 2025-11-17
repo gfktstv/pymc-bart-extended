@@ -95,6 +95,55 @@ class ParticleTree:
 
         return tree_grew
 
+    def sample_level(
+        self,
+        ssv,
+        available_predictors,
+        prior_prob_leaf_node,
+        X,
+        missing_data,
+        sum_trees,
+        leaf_sd,
+        m,
+        response,
+        normal,
+        shape,
+    ) -> bool:
+        level_grew = False
+        if self.expansion_nodes:
+            # Вероятность того, что мы остановим рост на этом уровне
+            # Берем глубину первого узла в списке (у всех она одинаковая)
+            current_depth = get_depth(self.expansion_nodes[0])
+            prob_leaf = prior_prob_leaf_node[current_depth]
+
+            if prob_leaf < np.random.random():
+                # Функция, которая растит ВЕСЬ УРОВЕНЬ
+                new_nodes = grow_symmetric_level(
+                    self.tree,
+                    self.expansion_nodes, # Передаем все узлы уровня
+                    ssv,
+                    available_predictors,
+                    X,
+                    missing_data,
+                    sum_trees,
+                    leaf_sd,
+                    m,
+                    response,
+                    normal,
+                    shape,
+                )
+                if new_nodes:
+                    # Новыми узлами для расширения становятся все дочерние узлы
+                    self.expansion_nodes = new_nodes
+                    level_grew = True
+                else:
+                    # Если не удалось найти сплит, останавливаем рост
+                    self.expansion_nodes = []
+            else:
+                # Решили не растить этот уровень, останавливаемся
+                self.expansion_nodes = []
+
+        return level_grew
 
 class PGBART(ArrayStepShared):
     """
@@ -259,7 +308,7 @@ class PGBART(ArrayStepShared):
                     # Sample each particle (try to grow each tree), except for the first one
                     stop_growing = True
                     for p in particles[1:]:
-                        if p.sample_tree(
+                        if p.sample_level(
                             self.ssv,
                             self.available_predictors,
                             self.prior_prob_leaf_node,
@@ -542,6 +591,89 @@ def grow_tree(
 
     tree.grow_leaf_node(current_node, selected_predictor, split_value, index_leaf_node)
     return current_node_children
+
+
+def grow_symmetric_level(
+    tree,
+    nodes_to_expand, # <-- Список индексов узлов на текущем уровне
+    ssv,
+    available_predictors,
+    X,
+    missing_data,
+    sum_trees,
+    leaf_sd,
+    m,
+    response,
+    normal,
+    shape,
+):
+    # --- 1. Выбрать правило разделения на основе ОДНОГО узла ---
+    # Наивный подход: берем первый узел в качестве представителя
+    representative_node_idx = nodes_to_expand[0]
+    representative_node = tree.get_node(representative_node_idx)
+    idx_data_points = representative_node.idx_data_points
+
+    index_selected_predictor = ssv.rvs()
+    selected_predictor = available_predictors[index_selected_predictor]
+    
+    # Получаем доступные значения для сплита ТОЛЬКО из данных представителя
+    _, available_splitting_values = filter_missing_values(
+        X[idx_data_points, selected_predictor], idx_data_points, missing_data
+    )
+
+    split_rule = tree.split_rules[selected_predictor]
+    split_value = split_rule.get_split_value(available_splitting_values)
+
+    if split_value is None:
+        return None # Не удалось найти хороший сплит, останавливаем рост
+
+    # --- 2. Применить это правило ко ВСЕМ узлам на уровне ---
+    new_expansion_nodes = []
+    for node_idx in nodes_to_expand:
+        current_node = tree.get_node(node_idx)
+        
+        # Данные, которые попали в ЭТОТ конкретный узел
+        node_data_indices = current_node.idx_data_points
+        node_splitting_values = X[node_data_indices, selected_predictor]
+
+        # Разделяем данные этого узла по ОБЩЕМУ правилу
+        to_left = split_rule.divide(node_splitting_values, split_value)
+        
+        # Индексы данных для левого и правого дочерних узлов
+        new_idx_data_points = (
+            node_data_indices[to_left], 
+            node_data_indices[~to_left]
+        )
+
+        current_node_children_indices = (
+            get_idx_left_child(node_idx),
+            get_idx_right_child(node_idx),
+        )
+
+        # Создаем два дочерних узла (как в оригинальном grow_tree)
+        for i in range(2):
+            idx_data_point = new_idx_data_points[i]
+            node_value, linear_params = draw_leaf_value(
+                y_mu_pred=sum_trees[:, idx_data_point],
+                x_mu=X[idx_data_point, selected_predictor],
+                m=m,
+                norm=normal.rvs() * leaf_sd,
+                shape=shape,
+                response=response,
+            )
+            new_node = Node.new_leaf_node(
+                value=node_value,
+                nvalue=len(idx_data_point),
+                idx_data_points=idx_data_point,
+                linear_params=linear_params,
+            )
+            tree.set_node(current_node_children_indices[i], new_node)
+            new_expansion_nodes.append(current_node_children_indices[i])
+        
+        # Превращаем текущий узел в узел ветвления
+        tree.grow_leaf_node(current_node, selected_predictor, split_value, node_idx)
+
+    return new_expansion_nodes
 
 
 def filter_missing_values(available_splitting_values, idx_data_points, missing_data):
