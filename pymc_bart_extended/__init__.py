@@ -13,10 +13,11 @@
 #   limitations under the License.
 import pymc as pm
 
-from pymc_bart.bart import BART
-from pymc_bart.pgbart import PGBART
-from pymc_bart.split_rules import ContinuousSplitRule, OneHotSplitRule, SubsetSplitRule
-from pymc_bart.utils import (
+from .tree import Tree
+from .bart import BART, BARTOnCatboostTrees
+from .pgbart import PGBART, PGBARTOnCatboostTrees
+from .split_rules import ContinuousSplitRule, OneHotSplitRule, SubsetSplitRule
+from .utils import (
     compute_variable_importance,
     get_variable_inclusion,
     plot_convergence,
@@ -29,7 +30,9 @@ from pymc_bart.utils import (
 
 __all__ = [
     "BART",
+    "BARTOnCatboostTrees",
     "PGBART",
+    "PGBARTOnCatboostTrees",
     "ContinuousSplitRule",
     "OneHotSplitRule",
     "SubsetSplitRule",
@@ -42,7 +45,7 @@ __all__ = [
     "plot_variable_importance",
     "plot_variable_inclusion",
 ]
-__version__ = "0.9.2"
+__version__ = "0.9.2-custom"
 
 
-pm.STEP_METHODS = list(pm.STEP_METHODS) + [PGBART]
+pm.STEP_METHODS = list(pm.STEP_METHODS) + [PGBART, PGBARTOnCatboostTrees]

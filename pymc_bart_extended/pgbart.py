@@ -28,9 +28,9 @@ from pytensor import config
 from pytensor import function as pytensor_function
 from pytensor.tensor.variable import Variable
 
-from pymc_bart.bart import BARTRV
-from pymc_bart.split_rules import ContinuousSplitRule
-from pymc_bart.tree import (
+from .bart import BARTRV, BARTRVOnCatboostTrees
+from .split_rules import ContinuousSplitRule
+from .tree import (
     Node,
     Tree,
     get_depth,
@@ -111,16 +111,14 @@ class ParticleTree:
     ) -> bool:
         level_grew = False
         if self.expansion_nodes:
-            # Вероятность того, что мы остановим рост на этом уровне
-            # Берем глубину первого узла в списке (у всех она одинаковая)
             current_depth = get_depth(self.expansion_nodes[0])
+            # Probability that this node will remain a leaf node
             prob_leaf = prior_prob_leaf_node[current_depth]
 
             if prob_leaf < np.random.random():
-                # Функция, которая растит ВЕСЬ УРОВЕНЬ
                 new_nodes = grow_symmetric_level(
                     self.tree,
-                    self.expansion_nodes, # Передаем все узлы уровня
+                    self.expansion_nodes,
                     ssv,
                     available_predictors,
                     X,
@@ -133,14 +131,11 @@ class ParticleTree:
                     shape,
                 )
                 if new_nodes:
-                    # Новыми узлами для расширения становятся все дочерние узлы
                     self.expansion_nodes = new_nodes
                     level_grew = True
                 else:
-                    # Если не удалось найти сплит, останавливаем рост
                     self.expansion_nodes = []
             else:
-                # Решили не растить этот уровень, останавливаемся
                 self.expansion_nodes = []
 
         return level_grew
@@ -308,7 +303,7 @@ class PGBART(ArrayStepShared):
                     # Sample each particle (try to grow each tree), except for the first one
                     stop_growing = True
                     for p in particles[1:]:
-                        if p.sample_level(
+                        if p.sample_tree(
                             self.ssv,
                             self.available_predictors,
                             self.prior_prob_leaf_node,
@@ -368,7 +363,7 @@ class PGBART(ArrayStepShared):
 
         stats = {"variable_inclusion": variable_inclusion, "tune": self.tune}
         return self.sum_trees, [stats]
-
+    
     def normalize(self, particles: list[ParticleTree]) -> float:
         """
         Use softmax to get normalized_weights.
@@ -453,7 +448,102 @@ class PGBART(ArrayStepShared):
     def competence(var: pm.Distribution, has_grad: bool) -> Competence:
         """PGBART is only suitable for BART distributions."""
         dist = getattr(var.owner, "op", None)
-        if isinstance(dist, BARTRV):
+        if dist and issubclass(type(dist), BARTRV) and not issubclass(type(dist), BARTRVOnCatboostTrees):
+            return Competence.IDEAL
+        return Competence.INCOMPATIBLE
+    
+class PGBARTOnCatboostTrees(PGBART):
+    def astep(self, _):
+        variable_inclusion = np.zeros(self.num_variates, dtype="int")
+
+        upper = min(self.lower + self.batch[not self.tune], self.m)
+        tree_ids = range(self.lower, upper)
+        self.lower = upper if upper < self.m else 0
+
+        for odim in range(self.trees_shape):
+            for tree_id in tree_ids:
+                self.iter += 1
+                # Compute the sum of trees without the old tree that we are attempting to replace
+                self.sum_trees_noi[odim] = (
+                    self.sum_trees[odim] - self.all_particles[odim][tree_id].tree._predict()
+                )
+                # Generate an initial set of particles
+                # at the end we return one of these particles as the new tree
+                particles = self.init_particles(tree_id, odim)
+
+                while True:
+                    # Sample each particle (try to grow each tree), except for the first one
+                    stop_growing = True
+                    for p in particles[1:]:
+                        if p.sample_level(
+                            self.ssv,
+                            self.available_predictors,
+                            self.prior_prob_leaf_node,
+                            self.X,
+                            self.missing_data,
+                            self.sum_trees[odim],
+                            self.leaf_sd[odim],
+                            self.m,
+                            self.response,
+                            self.normal,
+                            self.leaves_shape,
+                        ):
+                            self.update_weight(p, odim)
+                        if p.expansion_nodes:
+                            stop_growing = False
+                    if stop_growing:
+                        break
+
+                    # Normalize weights
+                    normalized_weights = self.normalize(particles[1:])
+
+                    # Resample
+                    particles = self.resample(particles, normalized_weights)
+
+                normalized_weights = self.normalize(particles)
+                # Get the new particle and associated tree
+                self.all_particles[odim][tree_id], new_tree = self.get_particle_tree(
+                    particles, normalized_weights
+                )
+                # Update the sum of trees
+                new = new_tree._predict()
+                self.sum_trees[odim] = self.sum_trees_noi[odim] + new
+                # To reduce memory usage, we trim the tree
+                self.all_trees[odim][tree_id] = new_tree.trim()
+
+                if self.tune:
+                    # Update the splitting variable and the splitting variable sampler
+                    if self.iter > self.m:
+                        self.ssv = SampleSplittingVariable(self.alpha_vec)
+
+                    for index in new_tree.get_split_variables():
+                        self.alpha_vec[index] += 1
+
+                    # update standard deviation at leaf nodes
+                    if self.iter > 2:
+                        self.leaf_sd[odim] = self.running_sd[odim].update(new)
+                    else:
+                        self.running_sd[odim].update(new)
+
+                else:
+                    # update the variable inclusion
+                    for index in new_tree.get_split_variables():
+                        variable_inclusion[index] += 1
+
+        if not self.tune:
+            self.bart.all_trees.append(self.all_trees)
+
+        stats = {"variable_inclusion": variable_inclusion, "tune": self.tune}
+        return self.sum_trees, [stats]
+
+    @staticmethod
+    def competence(var: pm.Distribution, has_grad: bool) -> Competence:
+        """
+        PGBART on Catboost trees is only suitable for BART 
+        on Catboost trees distributions.
+        """
+        dist = getattr(var.owner, "op", None)
+        if dist and issubclass(type(dist), BARTRVOnCatboostTrees):
             return Competence.IDEAL
         return Competence.INCOMPATIBLE
 
@@ -595,7 +685,7 @@ def grow_tree(
 
 def grow_symmetric_level(
     tree,
-    nodes_to_expand, # <-- Список индексов узлов на текущем уровне
+    nodes_to_expand,
     ssv,
     available_predictors,
     X,
@@ -607,8 +697,6 @@ def grow_symmetric_level(
     normal,
     shape,
 ):
-    # --- 1. Выбрать правило разделения на основе ОДНОГО узла ---
-    # Наивный подход: берем первый узел в качестве представителя
     representative_node_idx = nodes_to_expand[0]
     representative_node = tree.get_node(representative_node_idx)
     idx_data_points = representative_node.idx_data_points
@@ -616,7 +704,6 @@ def grow_symmetric_level(
     index_selected_predictor = ssv.rvs()
     selected_predictor = available_predictors[index_selected_predictor]
     
-    # Получаем доступные значения для сплита ТОЛЬКО из данных представителя
     _, available_splitting_values = filter_missing_values(
         X[idx_data_points, selected_predictor], idx_data_points, missing_data
     )
@@ -625,21 +712,17 @@ def grow_symmetric_level(
     split_value = split_rule.get_split_value(available_splitting_values)
 
     if split_value is None:
-        return None # Не удалось найти хороший сплит, останавливаем рост
+        return None
 
-    # --- 2. Применить это правило ко ВСЕМ узлам на уровне ---
     new_expansion_nodes = []
     for node_idx in nodes_to_expand:
         current_node = tree.get_node(node_idx)
         
-        # Данные, которые попали в ЭТОТ конкретный узел
         node_data_indices = current_node.idx_data_points
         node_splitting_values = X[node_data_indices, selected_predictor]
 
-        # Разделяем данные этого узла по ОБЩЕМУ правилу
         to_left = split_rule.divide(node_splitting_values, split_value)
         
-        # Индексы данных для левого и правого дочерних узлов
         new_idx_data_points = (
             node_data_indices[to_left], 
             node_data_indices[~to_left]
@@ -650,7 +733,6 @@ def grow_symmetric_level(
             get_idx_right_child(node_idx),
         )
 
-        # Создаем два дочерних узла (как в оригинальном grow_tree)
         for i in range(2):
             idx_data_point = new_idx_data_points[i]
             node_value, linear_params = draw_leaf_value(
@@ -670,7 +752,6 @@ def grow_symmetric_level(
             tree.set_node(current_node_children_indices[i], new_node)
             new_expansion_nodes.append(current_node_children_indices[i])
         
-        # Превращаем текущий узел в узел ветвления
         tree.grow_leaf_node(current_node, selected_predictor, split_value, node_idx)
 
     return new_expansion_nodes
