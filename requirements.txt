@@ -67,3 +67,6 @@ wcwidth==0.2.14
 widgetsnbextension==4.0.15
 xarray==2025.6.1
 xarray-einstats==0.8.0
+scikit-learn
+seaborn
+optuna
