@@ -56,6 +56,7 @@ def fit_bart_and_evaluate(bart_model, X_train, y_train, X_test, y_test,
         f1 = f1_score(y_test, y_pred_point)
 
         metrics = {
+            "train_time": train_time,
             "Accuracy": accuracy,
             "F1-score": f1,
         }
