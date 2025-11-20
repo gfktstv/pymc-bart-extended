@@ -697,23 +697,22 @@ def grow_symmetric_level(
     normal,
     shape,
 ):
-    representative_node_idx = nodes_to_expand[0]
-    representative_node = tree.get_node(representative_node_idx)
-    idx_data_points = representative_node.idx_data_points
-
     index_selected_predictor = ssv.rvs()
     selected_predictor = available_predictors[index_selected_predictor]
-    
-    _, available_splitting_values = filter_missing_values(
-        X[idx_data_points, selected_predictor], idx_data_points, missing_data
-    )
-
     split_rule = tree.split_rules[selected_predictor]
-    split_value = split_rule.get_split_value(available_splitting_values)
-
+    
+    valid_split_values = get_valid_split_values(
+        tree, nodes_to_expand, selected_predictor, X, missing_data, split_rule
+    )
+    
+    if valid_split_values is None or valid_split_values.size == 0:
+        return None
+    
+    split_value = split_rule.get_split_value(valid_split_values)
+    
     if split_value is None:
         return None
-
+    
     new_expansion_nodes = []
     for node_idx in nodes_to_expand:
         current_node = tree.get_node(node_idx)
@@ -755,6 +754,80 @@ def grow_symmetric_level(
         tree.grow_leaf_node(current_node, selected_predictor, split_value, node_idx)
 
     return new_expansion_nodes
+
+
+def get_valid_split_values(
+    tree, 
+    nodes_to_expand, 
+    selected_predictor, 
+    X, 
+    missing_data, 
+    split_rule
+):
+    if isinstance(split_rule, ContinuousSplitRule) or split_rule == ContinuousSplitRule:
+        global_min = -np.inf
+        global_max = np.inf
+        all_potential_values = []
+        
+        for node_idx in nodes_to_expand:
+            indices = tree.get_node(node_idx).idx_data_points
+            vals = X[indices, selected_predictor]
+            
+            if missing_data:
+                vals = vals[~np.isnan(vals)]
+            
+            # Check if there are not enough values for the correct division.
+            if len(vals) < 2:
+                return None
+            
+            min_val = vals.min()
+            max_val = vals.max()
+            
+            # Check if values are all the same.
+            if min_val == max_val:
+                return None
+            
+            if min_val > global_min:
+                global_min = min_val
+            if max_val < global_max:
+                global_max = max_val
+                
+            all_potential_values.append(vals)
+                
+        all_vals_flat = np.concatenate(all_potential_values)
+    
+        mask = (all_vals_flat >= global_min) & (all_vals_flat < global_max)
+        valid_split_values = all_vals_flat[mask]
+        
+        return valid_split_values
+    
+    else:
+        common_values = None
+        
+        for node_idx in nodes_to_expand:
+            indices = tree.get_node(node_idx).idx_data_points
+            vals = X[indices, selected_predictor]
+            
+            if missing_data:
+                vals = vals[~np.isnan(vals)]
+                
+            unique_vals = np.unique(vals)
+            
+            # Check if there are not enough values for the correct division.
+            if len(unique_vals) < 2:
+                return None
+            
+            # Check whether there are common categories among all nodes
+            # so we can choose one for division.
+            if common_values is None:
+                common_values = set(unique_vals)
+            else:
+                common_values = common_values.intersection(unique_vals)
+                
+            if not common_values:
+                return None
+        
+        return np.array(list(common_values))
 
 
 def filter_missing_values(available_splitting_values, idx_data_points, missing_data):
