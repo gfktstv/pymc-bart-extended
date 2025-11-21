@@ -1,0 +1,9 @@
+{
+    "model_params": {
+        "chains": 1,
+        "draws": 250,
+        "tune": 25,
+        "m": 30
+    },
+    "goldstein": {}
+}

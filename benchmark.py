@@ -91,7 +91,7 @@ def fit_bart_and_evaluate(bart_model, X_train, y_train, X_test, y_test,
 
 def friedman_function_test(bart_model, m=20, draws=20, tune=20, chains=1):
     np.random.seed(42)
-    X, y  = make_friedman1(n_samples=1000)
+    X, y  = make_friedman1(n_samples=2000, noise=1.5, n_features=15)
 
     X_train, X_test, y_train, y_test = train_test_split(
         X, y, test_size=0.3, random_state=42
@@ -207,13 +207,13 @@ def diabetes_test(bart_model, m=20, draws=20, tune=20, chains=1):
 
 datasets = {
     "friedman": friedman_function_test,
-    "sin": sin_test, 
-    "cancer": cancer_test,
-    "csgo": CSGO_test,
-    "california": california_test,
-    "moons": moons_test,
-    "diabetes": diabetes_test,
-    "raisin": raisin_test
+    # "sin": sin_test, 
+    # "cancer": cancer_test,
+    # "csgo": CSGO_test,
+    # "california": california_test,
+    # "moons": moons_test,
+    # "diabetes": diabetes_test,
+    # "raisin": raisin_test
     # "disease": disease_test
 }
 models = {

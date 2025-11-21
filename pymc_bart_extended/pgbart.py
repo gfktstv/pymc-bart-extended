@@ -697,21 +697,45 @@ def grow_symmetric_level(
     normal,
     shape,
 ):
-    index_selected_predictor = ssv.rvs()
-    selected_predictor = available_predictors[index_selected_predictor]
-    split_rule = tree.split_rules[selected_predictor]
-    
-    valid_split_values = get_valid_split_values(
-        tree, nodes_to_expand, selected_predictor, X, missing_data, split_rule
-    )
-    
-    if valid_split_values is None or valid_split_values.size == 0:
-        return None
-    
-    split_value = split_rule.get_split_value(valid_split_values)
-    
+    valid_split_values = None
+    split_value = None
+    for i in range(len(nodes_to_expand)):
+        index_selected_predictor = ssv.rvs()
+        selected_predictor = available_predictors[index_selected_predictor]
+        split_rule = tree.split_rules[selected_predictor]
+        
+        valid_split_values = get_valid_split_values(
+            tree, nodes_to_expand, selected_predictor, X, missing_data, split_rule
+        )
+        
+        if valid_split_values is None or valid_split_values.size == 0:
+            continue
+        
+        split_value = split_rule.get_split_value(valid_split_values)
+        
+        if split_value is None:
+            continue
+        else:
+            break
+        
     if split_value is None:
         return None
+        
+    # index_selected_predictor = ssv.rvs()
+    # selected_predictor = available_predictors[index_selected_predictor]
+    # split_rule = tree.split_rules[selected_predictor]
+    
+    # valid_split_values = get_valid_split_values(
+    #     tree, nodes_to_expand, selected_predictor, X, missing_data, split_rule
+    # )
+    
+    # if valid_split_values is None or valid_split_values.size == 0:
+    #     return None
+    
+    # split_value = split_rule.get_split_value(valid_split_values)
+    
+    # if split_value is None:
+    #     return None
     
     new_expansion_nodes = []
     for node_idx in nodes_to_expand:
